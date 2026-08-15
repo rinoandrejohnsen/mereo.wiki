@@ -1,4 +1,4 @@
-|
+| | |
 | --- | --- |
 | **Paradigm** | Imperative, structured, function-free |
 | **Designed by** | Rino Andre Johnsen |

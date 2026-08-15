@@ -1,5 +1,3 @@
-# mereo
-
 | | |
 | --- | --- |
 | **Paradigm** | Imperative, structured, function-free |

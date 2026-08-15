@@ -1,5 +1,3 @@
-# Control flow
-
 mereo has no `while`, no `if` and no `switch`. It has scopes and two jumps, and
 every control structure is built from them.
 

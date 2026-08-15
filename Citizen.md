@@ -1,5 +1,3 @@
-# Being a good Linux citizen
-
 A program on a Unix system owes its surroundings a short list of things. Close
 what you open. Do not die halfway through holding a lock or a temporary file.
 Say on standard error what went wrong, and say it in the exit status. Do not

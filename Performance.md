@@ -1,5 +1,3 @@
-# Performance
-
 mereo's performance claim is narrow and testable: it should cost nothing against
 a hand-written C program that is **correct as a Linux program** — one that
 closes what it opens on every path out including every failure, checks the calls

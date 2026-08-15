@@ -1,5 +1,3 @@
-# Memory and views
-
 mereo has no heap. Memory is declared where it is used, in the stack or in
 static storage, and a buffer's name is its address. What carries a type is not
 the variable but the access.

@@ -39,15 +39,36 @@ system call numbers against the kernel's own headers, resource release order
 against equivalent C++ binaries under `strace`, and the generated machine code
 against hand-written freestanding C.
 
-## Etymology
+## In this guide
 
-The name comes from **mereology**, the study of part–whole relationships, from
-Greek *μέρος* (*méros*), "part". The project began under the working name
-Mereology-Oriented Programming, whose first-order principle was that everything
-is a part and that programs are built by fusing smaller parts into larger
-wholes.
+**[Design](Design)** — the one commitment everything follows from, where the
+name comes from, and what was deliberately left out.
 
-Little of that formal apparatus survives in the language as it now stands, but
-the idea it was named for does: the **scope** is mereo's part, a named region
-that owns what it holds and releases it on the way out, and every other
-construct — a loop, a branch road, a template, the program itself — is one.
+The language itself, in reading order:
+
+- **[Syntax and semantics](Syntax)** — a complete program, and the shape of
+  the surface.
+- **[Control flow](Control-flow)** — scopes, and the two jumps everything
+  else is made of.
+- **[Memory and views](Memory)** — backings, typed accesses, layouts, spans.
+- **[Templates](Templates)** — reuse by splicing, and what that forbids.
+- **[Resources and lifetimes](Resources)** — the release tower.
+- **[Error handling](Errors)** — `ensure`, and where a failure goes.
+- **[Being a good Linux citizen](Citizen)** — how those three are one path.
+
+**[Standard library](Library)** — the two files, and why the split is where
+it is.
+
+How it is built and what it costs:
+
+- **[Implementation](Implementation)** — the transpiler, the tools, and the
+  oracles every claim is checked against.
+- **[Performance](Performance)** — measured against hand-written C.
+- **[Limitations](Limitations)** — what is deliberate, and what is unfinished.
+
+Reference:
+
+- **[Comparison with other languages](Comparison)** — C, C++, Rust, Lua.
+- **[Examples](Examples)** — complete programs, all of them compiled by the
+  documentation build.
+- **[Syntax summary](Syntax-summary)** — every form on one page.

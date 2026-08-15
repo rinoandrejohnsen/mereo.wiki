@@ -1,10 +1,21 @@
-# Design
-
 mereo's design follows from one commitment — that what is written is what the
 machine does — and from the constraints accepted to keep it. There is no
 runtime, so nothing happens that the source does not say; no allocator, so
 memory is where it was declared; and no functions, so control flow is visible in
 the text rather than in a call graph.
+
+## Etymology
+
+The name comes from **mereology**, the study of part–whole relationships, from
+Greek *μέρος* (*méros*), "part". The project began under the working name
+Mereology-Oriented Programming, whose first-order principle was that everything
+is a part and that programs are built by fusing smaller parts into larger
+wholes.
+
+Little of that formal apparatus survives in the language as it now stands, but
+the idea it was named for does: the **scope** is mereo's part, a named region
+that owns what it holds and releases it on the way out, and every other
+construct — a loop, a branch road, a template, the program itself — is one.
 
 ## Everything is a scope
 

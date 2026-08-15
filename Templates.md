@@ -1,5 +1,3 @@
-# Templates
-
 mereo has no functions. Reuse is by **splicing**: a template is copied into each
 place it is used, with its locals renamed. There is no call, no return, no stack
 frame and no calling convention.

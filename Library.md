@@ -1,5 +1,3 @@
-# Standard library
-
 mereo has exactly two libraries, split on one question: does this need a system
 call? What does not is in `core.mereo`; what does is in `linux.mereo`. A program
 that only computes needs the first and nothing else, and the first needs nothing

@@ -1,5 +1,3 @@
-# Error handling
-
 mereo has no exceptions, no error enum and no result type. A program states what
 must be true, and everything else — the cleanup, the exit status, the record on
 standard error — is derived from the failure and from the scope it happened in.

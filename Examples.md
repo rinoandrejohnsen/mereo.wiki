@@ -1,5 +1,3 @@
-# Examples
-
 Every program here is in the repository and is compiled by the documentation
 build, so none can drift from the language.
 

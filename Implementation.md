@@ -1,5 +1,3 @@
-# Implementation
-
 The reference implementation is `mereoc`, a Python program of roughly 6,000
 lines that transpiles `.mereo` source to freestanding C. That C is then compiled
 by GCC and linked with a custom script into a static binary. There is no second

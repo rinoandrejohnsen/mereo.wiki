@@ -1,5 +1,3 @@
-# Limitations
-
 Some of what follows is deliberate and unlikely to change; some is unfinished.
 They are separated here because the distinction matters when judging the
 language.

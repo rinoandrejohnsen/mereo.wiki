@@ -1,5 +1,3 @@
-# Comparison with other languages
-
 ## C
 
 C is the closest relative, and the differences cluster in three places: there is

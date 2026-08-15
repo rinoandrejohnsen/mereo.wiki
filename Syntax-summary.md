@@ -1,5 +1,3 @@
-# Syntax summary
-
 Every form in the language on one page. Each links to the section that explains it.
 
 ## Shape of a program

@@ -1,5 +1,3 @@
-# Syntax and semantics
-
 mereo's surface is deliberately word-based: it has 42 reserved words, no
 punctuation-heavy operators outside arithmetic, and a shape meant to be read
 aloud. Indentation is structural, and `end` closes a block and is checked

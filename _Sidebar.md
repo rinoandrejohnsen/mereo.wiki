@@ -19,6 +19,7 @@
 - [Implementation](Implementation)
 - [What the compiler decides](Compile-time)
 - [Performance](Performance)
+- [Safety](Safety)
 - [Limitations](Limitations)
 
 **Reference**

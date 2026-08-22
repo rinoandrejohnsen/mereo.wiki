@@ -4,6 +4,20 @@ the variable but the access.
 
 ## Backings
 
+`NAME is NUMBER` means one of three things, and **where you write it decides
+which**:
+
+| written | is | and it |
+| --- | --- | --- |
+| at the left margin | a **constant** | reads as its number wherever a number is accepted |
+| in a program body | a **scalar** | is one machine word, signed, and can be assigned |
+| in a definition | a **state slot** | is per-instance, and its number is the value it starts at |
+
+The three places are far enough apart that nothing is ambiguous within one
+scope, and the one collision that can happen — a scalar taking a constant's name
+— is refused where it is written. Fields are the other declaration and never
+overlap with these: a field is `N bytes`, never a number.
+
 A **backing** is a run of bytes with a name:
 
 ```ada
@@ -173,6 +187,36 @@ end
 `host.nodename` is where that string starts, ready for a span or the byte
 layer. Assigning a number to one is refused, since there is no store of
 that width either.
+
+Below that width the default is the other way round: a field of 1, 2, 4 or 8
+bytes is a **number**, so `[field + k : w]` reads it as an **address**. That is
+what `span`'s own `data` field wants — it holds where the bytes are, and
+`[data + offset]` follows it.
+
+A field can say which side it wants, in the words a program body already uses
+for the same choice:
+
+```ada
+holder is
+  pair is 8 bytes in stack    -- storage: `[pair + 0 : 4]` is its own bytes
+  cursor is 8 bytes           -- a number, as the width alone would make it
+end
+```
+
+`in stack` is the one to reach for when eight bytes are a **record** rather than
+a number — a poll entry, a pair of descriptors, a small header. Without it the
+store goes through whatever the field holds, which is nothing.
+`in register` states the default, and is refused on a width a register cannot
+hold.
+
+**The fields are the storage, and nothing else changes it.** A definition with
+`N bytes` fields is one contiguous block, laid end to end with no padding, and
+an instance of it is that block in the scope that holds it — 8 + 4 + 2 is
+`14 bytes`, whether the definition carries templates, or a lifecycle, or
+neither. Owning something says what an instance *does*, not how its fields are
+laid out. Only **scalar state** — `count is 0`, a default value with no width —
+is different, having no bytes and so no offset; a definition cannot mix the two,
+and says so if you try.
 
 A **flag view** names the individual bits of a word, which is what a mode or a
 set of options is:

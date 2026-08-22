@@ -79,6 +79,51 @@ That costs a multiply per probe and buys stating each run's size exactly.
 
 It got the same two optimisations as the C, and one the C did not need.
 
+## The C++
+
+Added afterwards, to ask a different question: the two programs above are both
+hand-rolled to the byte, so what happens if a language is allowed to bring its
+library? `exam/cpp/loglyze.cpp` is the same program written to play to C++'s
+strengths — **hosted**, so it can link one, and reaching for the standard
+library wherever the library is plausibly better than a loop:
+
+| | |
+| --- | --- |
+| `memchr` | glibc dispatches to an AVX2 implementation: 32 bytes a step against the SWAR twin's 8 |
+| `from_chars` / `to_chars` | the fastest integer parse and format in the standard, and the first validates |
+| `string_view` | the whole parse is subranges of one buffer, at no run-time cost |
+| `partial_sort` | ten winners out of 8192 in one pass, against the C twin's ten linear passes |
+
+It does not allocate. `unordered_map` would be the idiomatic choice for the path
+table and is the wrong one here, because the spec fixes the storage — so the
+table is open-addressed by hand, exactly as in the C. That is itself a finding
+about where the library stops helping.
+
+It agrees with both other programs byte for byte, on the million-line log and on
+all 800 adversarial seeds. **And it is 10% faster than either.**
+
+### Where the 10% actually comes from
+
+Not from C++. Taking the C twin and changing **one function** — `find_byte`
+becomes a call to `memchr`, and nothing else is touched:
+
+| against mereo, 21 runs | median | min |
+| --- | ---: | ---: |
+| the C twin as written, word-at-a-time | 0.998 | 1.001 |
+| the same C, `memchr` and nothing else | 0.903 | 0.912 |
+| the C++ | 0.905 | 0.904 |
+
+The C with `memchr` and the C++ are the same speed. Every abstraction in the C++
+— the views, the charconv, the partial sort, the constexpr table — is worth
+nothing measurable, which is the same result the rest of this project keeps
+getting. What is worth 10% is that glibc scans 32 bytes at a time and both other
+programs scan 8.
+
+The scan is reachable without a libc, too. A hand-written AVX2 loop compiled
+freestanding into the C twin gets **0.940** — 6% of the 10%, with glibc's tuned
+version keeping the rest. So this is not a hosted-versus-freestanding gap and
+not a language gap. It is a scan-width gap, and mereo generates its own scan.
+
 ## The numbers
 
 80.5 MB, one million lines, interleaved A/B over 21 runs each so drift hits
@@ -89,7 +134,10 @@ both:
 | C, hand-optimised | 53.6 ms | **54.7 ms** | 0.86 |
 | mereo | 54.3 ms | **54.8 ms** | 0.96 |
 
-**Ratio 1.000.** The medians are the same. This started at 1.012, and what
+**Ratio 1.000.** The medians are the same. A clock has variance in it, though,
+so the same claim is made again below with none: counted exactly, **mereo
+executes 10.9% fewer instructions than the C twin** on this input, and the same
+inlining that makes its binary 30% larger is why. This started at 1.012, and what
 closed it was not the program but the compiler: `read` cannot return more than
 the capacity it was given — that is the kernel's design, not a hope — so mereo
 states it to GCC rather than testing it. The branch could never have been
@@ -99,12 +147,90 @@ for byte on the million-line log and on all 800 adversarial inputs.
 | | C | mereo |
 | --- | ---: | ---: |
 | source | 214 lines | 357 lines |
-| binary, same linker script | 4592 B | 6512 B |
-| instructions in `.text` | 988 | 1402 |
+| binary, same linker script | 4656 B | 5920 B |
+| `.text` | 3798 B | 5014 B |
+| instructions in `.text` | 988 | 1250 |
 
-mereo is 40% more instructions at the same speed, because the extra sits in cold
-paths — the report, the error blocks, the release tower — and never runs in the
-loop that reads 80 MB.
+mereo is 27% more instructions at the same speed. **The reason given here for
+years was wrong**, and is corrected: it said the extra sat in cold paths — the
+error blocks, the release tower — and never ran. `tests/size` attributes every
+byte, by building with `-g` and reading each instruction's generated-C line:
+
+| | |
+| --- | ---: |
+| mereo `.text` | 5014 B |
+| ...the spine, which runs | **4958 B** |
+| ...the cold tower | 56 B |
+| ...unattributed | 0 B |
+
+The tower is **1.1%**. GCC deletes most of it — six of the program's
+thirty-one error messages survive into the binary, the rest being unreachable
+once the checks around them are proved — so there is very little cold code left
+to blame. The extra 1160 bytes are in the spine, against the C twin's whole
+3798, and the honest statement is that **mereo's running code is about 30%
+larger than the C twin's at the same speed**, which the timing above already
+implies: more bytes, the same work, no slower.
+
+The old claim went unchecked long enough that the figures in this table drifted
+by 150 instructions without anyone noticing, which is why the attribution is now
+a suite rather than a sentence.
+
+### The instructions actually executed
+
+Wall-clock says parity and the binary says 30% larger, which reads like a
+contradiction until the third measurement. `valgrind --tool=callgrind` counts
+every instruction a run executes, exactly and deterministically -- three runs of
+the same binary on the same input give the same number to the digit -- and it
+works on these freestanding no-libc binaries unchanged.
+
+| 84 MB, one million lines | instructions executed |
+| --- | ---: |
+| C, hand-optimised | 798,334,157 |
+| mereo | **711,505,137** |
+
+**mereo executes 10.9% fewer instructions than the C twin.** The ratio is stable
+as the input grows -- 0.854 at 200 KB, 0.883 at 2 MB, 0.889 at 8 MB, 0.891 at
+84 MB -- converging as start-up washes out.
+
+So the three numbers fit together rather than fighting:
+
+| | |
+| --- | --- |
+| mereo's binary is **30% larger** | every library helper is `always_inline`, so one used nine times is nine copies |
+| mereo executes **11% fewer instructions** | ...and inlining is also why: no call, no frame, no argument shuffling, and GCC specialises each copy against what it knows there |
+| the wall clock is **the same** | fewer instructions at a lower IPC -- more code in flight against the same caches |
+
+That is the trade stated plainly. mereo spends bytes to save instructions, and
+the two cancel on this workload. It is not a coincidence that the size and the
+instruction count move in opposite directions: **they have the same cause.**
+
+A note on tooling, since it cost an hour. `perf stat -e instructions:u` is the
+obvious instrument and is wrong here: this is a hybrid CPU, the process migrates
+between P-cores and E-cores, and each PMU counts only while the process is on
+its own core type. Reading `cpu_core` alone said mereo executed 8% MORE, which
+is the opposite of the truth. Callgrind has no such split, needs no privileges,
+and is exact.
+
+### Where the 1160 bytes are
+
+**mereo has no functions.** Everything lowers into one flat `_start`, and every
+library helper is `always_inline`, so a helper used nine times is nine copies.
+GCC keeps three real functions in the C twin and one in mereo:
+
+| | C | mereo |
+| --- | --- | --- |
+| functions in the binary | `_start`, `do_line`, `emit_u64` | `_start` |
+| the number formatter | `emit_u64`, **one copy**, called 5 times — 192 B | `_decimal`, **inlined at all 9 call sites** — 846 B |
+
+That one helper is 654 of the 1160. `_write_value` and `_write` add most of the
+rest the same way. The trade is deliberate and it is the same trade that buys
+the speed: no calls means no call overhead, no frames, and no spills at a
+boundary, which is why the timing above is at parity while the size is not.
+
+Two things this is *not*. It is not the error paths, which are 1.1%. And it is
+not signedness: mereo's `_decimal` takes a signed value and handles a minus
+sign where C's `emit_u64` does not, but compiled side by side that is 288 bytes
+against 240 — 48 per copy, not 654. The multiplier is the copies.
 
 ## What the exam found
 

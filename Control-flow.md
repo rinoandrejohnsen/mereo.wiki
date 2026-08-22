@@ -82,6 +82,177 @@ of the live set at the jump by construction, so the difference is exactly what
 to let go of. A jump anywhere else could arrive with a live set that depends on
 the path taken, and recording that is a drop flag.
 
+## `NAME is VALUE` declares and assigns, and which one is not written
+
+This is the spelling to understand before the rest of the page. `NAME is VALUE`
+**opens** the name if nothing has opened it, and **assigns** it if something
+has. Nothing in the line says which, and there is no second spelling that does —
+no `new`, no `let`. What decides is whether the name exists, and for a scalar
+that means *anywhere in the program*, since scalars are one flat set.
+
+Two of the three ways this can go wrong are caught:
+
+| | |
+| --- | --- |
+| reading a name nothing ever opens | **refused** — `unknown name 'ghost'` |
+| a name opened and written but never read | **refused** — so a misspelled assignment target is caught, because the misspelling is what nothing reads |
+| meaning a fresh temp when the name already exists | **accepted**, and it assigns the existing one |
+
+The third is the one to know about. Inside a scope, a line that reads like a
+declaration is an assignment to whatever that name already is:
+
+```ada
+  n is 1
+  s goes
+    n is 2          -- the outer n, assigned
+  end
+                    -- mereo: n is 2.   C++: n is 1.
+```
+
+And because a scalar's value is whatever anyone last wrote, a scope can read one
+a **sibling** left behind:
+
+```ada
+  one goes
+    v is 7
+    t is t + v
+  end
+  two goes
+    t is t + v      -- v is 7 here, from `one`
+    v is 100
+  end
+                    -- mereo prints 14. C++ warns `v is used uninitialized`.
+```
+
+That is the cost of the flat set, and it buys something real: a scope reads its
+surroundings without plumbing anything through ports. The sharpest case — two
+nested loops counted by the same scalar, where the inner one **resets** it — is
+refused outright ([Safety](Safety) has it).
+
+### The flat set stops at a template
+
+A **template is where the flat set ends**, and this is what keeps the rule
+usable. Its locals are not the caller's: each splice gets its own, renamed per
+**call site**, so the same template used twice has two of everything.
+
+```ada
+label (answer) goes
+  my_name is 3           -- the template's own
+  my_name is my_name + 1
+  answer is my_name
+end
+
+program goes
+  my_name is 100         -- the program's
+  s goes
+    my_name is 200       -- a plain scope: ASSIGNS the program's
+  end
+  label (answer is got)  -- a splice: its my_name is a fresh variable
+```
+
+`my_name` ends as 200 and `got` as 4, and the emitted C says why:
+
+```
+    long my_name = 100;          /* the program's        */
+    long label_1_my_name = 3;    /* the splice's, renamed */
+```
+
+Two calls give `label_1_my_name` and `label_2_my_name`. The isolation runs both
+ways: a template cannot read or write a caller's scalar it has no port for —
+writing one opens a local of its own, and reading one is a read of nothing. What
+it *can* see beyond its ports is a top-level constant, which is a number rather
+than storage.
+
+It covers everything a splice declares, not just scalars — two calls to a
+template holding `scratch is 8 bytes` give `fill_1_scratch` and `fill_2_scratch`
+— and it nests: a template calling a template keeps both sets of locals apart.
+Inside one splice the ordinary rule applies again, so a scope there assigns the
+template's local exactly as a scope in the program assigns the program's.
+
+**So the rule is one sentence: the program body is a flat set of names, each
+splice is another, and scopes divide neither.**
+
+So the habit is narrower than the flat set makes it sound: **inside a program, a
+scalar opened in a scope is not private — name it as though it were not. Inside
+a template, it is.**
+
+## Names in a scope, against C and C++
+
+A scope here controls **when things happen and when they are released**. It does
+not control what a name means. C and C++ use the same braces for both; mereo
+separates them, and the difference shows up in five places.
+
+**A scalar declared in a scope is visible outside it.** There is one flat set of
+scalars per program, so `NAME is VALUE` opens a name wherever it is written and
+that name is live everywhere. This is what lets a scope read its surroundings
+without plumbing anything through ports.
+
+**So there is no shadowing.** Inside a scope, `n is 2` where `n` already exists
+is an *assignment*, not a new declaration:
+
+```ada
+  n is 1
+  s goes
+    n is 2          -- the outer n, assigned
+  end
+                    -- mereo: n is 2.   C++: n is 1.
+```
+
+Both programs compile and the same-looking code gives different answers. C++
+would warn at `-Wshadow`; mereo cannot, because the name really is the same
+name.
+
+**Sibling scopes share a scalar's storage.** Two scopes each opening `v` compile
+to one `long v`, and the second can read what the first left — including without
+declaring it at all. The one shape of this that bites in practice is guarded:
+two nested loops counted by the same scalar, where the inner **resets** it, is
+refused ([Safety](Safety) has the case).
+
+**Order of declaration does not matter.** A scalar is live above the line that
+opens it, initialiser included, so `n is m + 1` written before `m is 5` reads 5.
+In C that is an error; here the text is a set of declarations and a sequence of
+steps, and only the steps are ordered.
+
+**Buffers, instances and template locals are not like this.** A buffer or an
+instance may not reuse a name a sibling scope used — that is refused as *not
+unique* — and a template's locals are private to its splice, so no caller sees
+them. An owned resource used after the scope that acquired it is refused by
+name, since its release already ran.
+
+The reason for that first rule is worth stating, because it looks arbitrary
+beside the scalars: **each of these is one declaration in one function**, so two
+of them cannot share a name however far apart the scopes are. A scalar is the
+exception that proves it — `v is 5` written twice is one declaration and an
+assignment, not two declarations, so there is nothing for a uniqueness check to
+compare, and that is exactly why it shares silently where a buffer cannot.
+
+Where a scope wants a scalar of its own and means it, say so:
+
+```ada
+  s goes
+    new v is 5      -- refused if `v` is already taken
+  end
+```
+
+`new` is the half of `NAME is VALUE` that was missing: the plain form opens the
+name or assigns it and nothing says which, while `new` says which and is
+refused when the name is not free.
+
+| | mereo | C / C++ |
+| --- | --- | --- |
+| scalar declared in a block | visible after it | block-scoped |
+| same name in a block | assigns the outer one | shadows it |
+| two sibling blocks, same scalar | one variable | two variables |
+| use before the declaration line | reads the value | an error |
+| buffer or instance reusing a name | refused | shadows |
+| template / function locals | private | private |
+| namespaces | as C++, checked against it | — |
+
+The last row is not a hedge: `tests/namespaces` builds the same nine cases in
+both languages — nested and sibling namespaces, outward lookup, shadowing,
+reopening, qualified access at every depth — and requires identical output, with
+answers chosen so a wrong resolution gives a different number.
+
 ## Conditionals
 
 An `if` is a scope with a condition where the name would be. It is anonymous

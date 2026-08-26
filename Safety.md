@@ -9,22 +9,134 @@ than reducing it: compile-time work is free at run time, so everything
 settleable before the program runs is worth taking, and everything paid for
 while it runs is not.
 
-| aimed for | not aimed for |
+That was the reasoning. This page now records what it produced, including the
+part that did not work, because the branch that tested it is closed and the
+answer is worth more than the intention.
+
+---
+
+## The claim that was tested, and failed
+
+**The hypothesis.** mereo is whole-program, heapless, function-free and
+separately compiled from nothing. A verifier built into the transpiler should
+therefore know more about the program's data and procedures than a C compiler
+can, and should be able to hand that knowledge to GCC.
+
+It was built. An interval analysis over the post-splice step list classified
+every `[base + index : width]` in the program, refused what it proved wrong,
+and reported the rest by cause. It reached **98.4% of 3056 accesses across 95
+programs**. It was not wrong, and it is gone as of 2026-08-25.
+
+### It changed no binary
+
+`drop_proved_checks` deleted a run-time check when it could show the check
+could never fire. Across 42 corpus programs it fired on **4 checks, in 1
+program**. Leaving all four in gave the same `.text`, the same instruction
+count, and a binary with the landing pads and their message strings gone either
+way — GCC had removed them too.
+
+That is the whole contribution to code generation, and it is zero.
+
+### GCC already does it, and does it better
+
+Traced through GCC's own pass dumps rather than reasoned about. Error blocks surviving:
+
+006t.original   37 016t.cfg        32     unreachable code 044t.fre1       30
+full redundancy elimination 045t.evrp        7     <- early value range
+propagation
+
+And the step that enables it, counting memory references to a `builder`:
+
+038t.ccp1      281 041t.esra        0     <- Scalar Replacement of Aggregates
+
+SRA's own log:
+
+Created a replacement for page offset:   0, size: 64: pageD.4261    (data)
+Created a replacement for page offset:  64, size: 64: page$8D.4262  (count)
+Created a replacement for page offset: 128, size: 64: page$16D.4263 (limit)
+
+GCC splits the aggregate into three SSA scalars, one per field, and then
+ordinary range propagation tracks them. **30 of 37 error blocks go that way.**
+mereo read the same fields as loads bounded by their *width*, and dropped every
+value it knew about an instance the moment anything wrote to one.
+
+The conditions `tree-sra.cc` requires — a complete fixed-size aggregate, no
+volatile or bit-fields, constant in-bounds offsets, consistent access widths,
+no address escaping outside a call argument — mereo's layouts meet by
+construction. The analysis simply did not use them that way, and closing that
+gap means reimplementing SRA.
+
+### Every other lever was tried and is closed
+
+| lever | result |
 | --- | --- |
-| whatever static analysis decides, since it is free | a proof of memory safety |
-| refusing what is provably wrong at compile time | refusing what merely cannot be proved |
-| deducing what an expert C programmer deduces | discharging every obligation, as SPARK does |
-| a run-time check where an expert would keep one | a check an expert's C would not carry |
-| knowing which accesses nobody has proved | a guarantee that the rest are correct |
+| `__attribute__((__assume__))` | **works** — the one that pays; see below |
+| `if (!P) __builtin_unreachable()` | works, identical |
+| `__builtin_expect` | a hint, not a fact — the branch survives |
+| `restrict` | worth nothing, and it makes GCC emit a `memcpy` freestanding cannot link |
+| `#pragma GCC unroll N` | cannot attach: it needs `for`/`while`, mereo emits GOTO loops |
+| `-funroll-loops` globally | −4.8% instructions, the clock **cannot see it**, `.text` 6926 → 18421 |
+| `#pragma GCC ivdep` | the copy loop is **already vectorised** without it |
+| `__builtin_assume_aligned` | one instruction on an 8-byte load, nothing on a byte loop |
+| overflow checks | **+23.8%**, and 120 traps GCC could not prove away |
+| `access(mode, ptr, size)` | feeds `-Warray-bounds`, not range propagation |
+| PGO, LTO, C++ output | measured worthless, or N/A in one translation unit |
 
-**The standard is a person, not a theorem.** What a super-skilled C programmer
-deduces from the program to be safe, and therefore leaves unchecked, mereo aims
-to deduce too. That target is bounded and reachable, and it is the one the
-barrier implies: an expert's binary carries no checks because the expert did the
-deducing. Where the deduction fails the expert writes a check — so mereo may
-write one too, at the same cost, and still be at parity.
+Two structural reasons close the selective levers for good: pragmas need
+**structured loops** and mereo emits gotos; per-function attributes need
+**more than one function** and everything splices into `_start`. Neither is an
+oversight — both are what buys −32% instructions against the C twin.
 
-Everything below is a measurement, not a claim to be winning.
+### Nothing it proved was beyond GCC
+
+Two accesses looked at one point like mereo's alone -- proved here and not by
+the optimiser. That claim was **withdrawn**. It rested on a bug: `reaching`
+answered with a value's declared initialiser for a name grown in an enclosing
+loop, and once that was fixed mereo reported those two as well.
+
+No case survived where mereo proved something GCC could not.
+
+### The failure mode was silence
+
+Four soundness holes were found in the analysis in its final days, all of them
+one question asked wrong — *which definitions can arrive here*:
+
+- a definition inside a scope that **closed** killed the one before it, so
+  `k is 40` then `k is 4` under a `leave` proved an access at 40 into 16 bytes;
+- a definition always **overwritten before the back edge** was offered as a
+  candidate, and the join threw away a mask;
+- a value grown in an **outer** loop was read as its declared value, proving an
+  offset that reaches 400 into 64 bytes;
+- a `leave` folded with dataflow rather than constants marked **149 live steps
+  unreachable**, so their accesses were never classified at all.
+
+Each was found by running a binary or by hand, never by the test suite,
+because what they broke they broke by staying quiet. A checker whose bugs are silent
+costs more than one that is merely absent.
+
+---
+
+## What is kept, and it is one thing
+
+**A syscall's half of its own contract**, stated to GCC as an assumption. This
+is the single category that pays, and the reason is exact: a syscall is inline
+assembly with a `"memory"` clobber, which says *something changed*, not *at
+most this many bytes*. The fact is true of the program and nowhere in the
+program's text, so no compiler can derive it.
+
+Measured on a hot loop over a span whose length is a read count:
+
+| | instructions |
+| --- | ---: |
+| with the promise | **29,000,043** |
+| without it | **103,000,036** |
+
+3.55×, and 3.8× on the clock. It is emitted only where an emitted branch
+mentions the value it bounds, in the matching direction — six that no branch
+used cost **+10,995 instructions** before that pruning existed. The
+pair `assume_needed` / `assume_idle` gates both halves in `test.sh`.
+
+---
 
 ## What is removed, and therefore never checked
 
@@ -39,78 +151,56 @@ lifetimes among values that outlive their creator, and nothing here can.
 **No functions.** Reuse is splicing, so there is no call, no frame, no return.
 Every buffer is declared in the single frame `_start` opens, so **every address
 is valid for the program's whole life** and a dangling stack pointer has no
-mechanism. The price is stack space: a template spliced ten times occupies ten
-slots.
+mechanism. The price is stack space.
 
-**No threads.** Data races are absent as they are from a single-threaded C
-program — vacuously, and only until threads arrive.
+**No threads.** No data races.
 
-To those add the one thing derived rather than removed: cleanup is read off the
-scope, so a resource cannot be released twice or forgotten. `tests/scopes`
-checks that against C++ destructors across 53 paired scenarios.
+Subtraction is cheap and impossible to get wrong, because there is no analysis
+to be wrong. It is also the only part of this page that never needed defending.
 
-## What is refused
+---
 
-`tests/checking` writes each mistake three times — mereo, C++ with the
-requirement as a `concept`, Zig — and compiles all three.
+## What is still refused
+
+None of these needed the analysis, and all of them survive it.
+
+`tests/checking` writes ten mistakes three times over — mereo, C++ with the
+requirement as a `concept`, Zig — and compiles all three. mereo refuses every
+one *at the mistake*:
 
 | the mistake | mereo | C++ | Zig |
 | --- | --- | --- | --- |
 | a constant index past a known array | refused | accepted | refused |
-| a view over a backing too small for it | refused | accepted | accepted |
+| a view over a backing too small for it (`view_fit`) | refused | accepted | accepted |
 | a two-step acquisition with no ownership boundary | refused | accepted (leaks) | accepted (leaks) |
+| a template that calls itself (`recursion`) | refused | accepted | accepted |
 | a fallible call whose failure is ignored | refused | warned | refused |
+| a local nothing reads (`unused_local`) | refused | warned | refused |
 | a resource named after the scope that released it | refused | refused | refused |
 | a write to a read-only buffer | refused | refused | refused |
-| a syscall handed more room than the buffer has | refused | accepted | accepted |
-| a nested loop resetting the enclosing loop's counter | refused | warned | warned |
-| a span claiming more bytes than its backing has | refused | accepted | accepted |
+| an out port wired to something that cannot take one | refused | refused | refused |
+| a method reached through the wrong receiver | refused | refused | refused (line 5) |
 
-The pattern: mereo decides what is decidable from the text and declines to guess
-at the rest. A view's fit is two declared sizes compared: `backing 'small' is
-16 bytes, too small to view 4096-byte 'wide' at offset 0`. None of it needs a
-prover.
+And these mereo refuses with no counterpart in that suite, each decided from
+numbers in the text:
 
-The loop-counter row is one mereo owes rather than wins. Every scalar is
-visible everywhere — that is what lets a scope see its surroundings without
-plumbing anything through ports — so reaching for a fresh counter inside a
-nested loop silently takes the enclosing one's. C and C++ give each block its
-own and say so at `-Wshadow`; mereo cannot, because the name really is the same
-name, so it checks instead. Sharing a name between nested loops is allowed and
-common — an accumulator the inner advances and both stop on. **Resetting** it is
-what gets refused.
+| | |
+| --- | --- |
+| a syscall handed more room than the buffer has | `input.read (buffer is small, capacity is 4096)` with `small is 16 bytes` |
+| a span claiming more bytes than its backing has | `ensure length <= data.size`, checked where the instance is adopted |
+| a nested loop resetting the enclosing loop's counter | every scalar is visible everywhere, so the name really is the same name |
+| a loop that cannot leave through any exit it has | no exit tests anything the body writes |
 
-The syscall row is the one nothing downstream can catch. `read (buffer is small,
-capacity is 4096)` with `small is 16 bytes` asks the kernel to write 4096 bytes
-into a 16-byte frame; the kernel has never seen the buffer and cannot find where
-it ends, and in the emitted C a syscall is inline assembly whose `"memory"`
-clobber says *something changed*, not *this buffer, that many bytes* — so GCC is
-silent at every warning level including `-fanalyzer`. Both numbers sit one line
-apart in the source.
+The pattern: mereo decides what is decidable **from two numbers in the text**
+and declines to guess at the rest. A view's fit is two declared sizes compared.
+A syscall's capacity against its buffer's size is two literals one line apart.
+None of it needs a prover, and none of it was touched when the prover left.
 
-It is declared as an ordinary contract clause on the primitive, `ensure capacity
-<= buffer.size`, and which side it constrains is **derived**: a clause on the
-OUT port is a promise about the result and is checked at run time, while one on
-an IN port is a requirement on the call and is decided when the program is read.
-It covers `read`, `write`, `getrandom`, `getdents64` and `readlinkat`.
+The syscall row is the one nothing downstream can catch, for the same reason
+the assume is worth keeping: in the emitted C the call is inline assembly, and
+GCC is silent at every warning level including `-fanalyzer`.
 
-The row below it is the same keyword one level further out. A resource states an
-invariant over its own fields, and it is checked where an instance is
-**adopted**
-rather than where the resource is declared, because that is where both numbers
-exist:
-
-```ada
-span is
-  data is 8 bytes
-  length is 8 bytes
-  ensure length <= data.size
-```
-
-A span claiming more bytes than its backing has is a lie every later
-`[v.data + i]` inherits, and `find`, `last` and `search` all walk to `length` by
-definition. Both checks are free: the corpus is byte-identical with every clause
-added — 89 binaries, not one instruction.
+---
 
 ## What is not checked
 
@@ -120,107 +210,52 @@ added — 89 binaries, not one instruction.
 | integer overflow | wraps rather than being undefined; nothing detects it |
 | division by zero | accepted, even for a literal zero divisor |
 | uninitialised reads | a layout is zero-filled; `raw is 8 bytes` is not |
+| termination | only the case where no exit tests anything the body writes |
 
-Each gap is open because its run-time fix spends what the barrier protects. The
-**compile-time** half of each is admissible, and unbuilt rather than declined —
-the last is decidable from two literals. Overflow is the one already taken as
-far as it goes for free: the build passes `-fwrapv`, so `n is n + 1` at
-`LONG_MAX` wraps instead of being undefined. That detects nothing, but it costs
-nothing either — 377264 bytes against 379168 across 89 binaries, and on the
-`tests/versus` cases it moves mereo *closer* to the C it is measured against,
-matching it exactly on `layout_view` and closing six instructions of the gap on
-`span_scan`.
+These were once described as "unbuilt rather than declined". They are declined
+now. The first was built, and the rest of this page is why it was removed.
 
-## How far the analysis reaches
+Overflow is the one taken as far as it goes for free: the build passes
+`-fwrapv`, so `n is n + 1` at `LONG_MAX` wraps instead of being undefined. That
+detects nothing and costs nothing — and checking it instead costs **23.8%**,
+which is the barrier saying no. Release Rust makes the same choice.
 
-`tools/mereoprove.py` classifies every access in the post-splice IR. It is a
-measurement, not part of the compiler.
+---
 
-| | | |
-| --- | ---: | --- |
-| **proved** | **3007** | **98.4%** |
-| bound-unresolved | 25 | 0.8% |
-| an unresolved base | 24 | 0.8% |
+## Why safety will not be pursued again beyond what GCC gives
 
-Over 95 programs and 3056 accesses. The one out-of-range access is
-`access_past_end.mereo`, which mereoc already refuses. Six violations planted
-outside the corpus — a loop wider than its backing, an affine index that
-overflows, a syscall capacity larger than its buffer, an off-by-one in a
-branchless guard, and two with live loops and initialised buffers — are each
-reported.
+Not because it is hard, and not because it failed to work. Because it was
+**measured, twice, against the thing it was meant to beat, and found redundant**.
 
-Nothing is reported wrong unless it is **proven** wrong. A non-relational
-interval domain loses the correlation between two variables and will call a safe
-access out of range; anything merely unproved is reported as unproved.
+Three findings settle it, and each is a number rather than a judgement:
 
-The compiler sorts the remainder by cause, which is what makes the list a work
-item rather than a number:
+1. **The analysis removed 4 checks in 1 of 42 programs, and GCC removed all
+four anyway.** Same `.text`, same instruction count. 2. **GCC removes 30 of 37
+error blocks on its own**, through a pass mereo would have to reimplement to
+match. 3. **Every remaining lever is closed** — by measurement, or by mereo's
+own shape (goto loops, one function) which exists for reasons worth more than
+the levers.
 
-| cause | | |
-| --- | ---: | --- |
-| the backing did not resolve | 22 | the base is a scalar holding an address |
-| guarded, but the guard could not be tied | 14 | a limit of the analysis, not a hole |
-| a bound is in scope, but is not a number | 13 | the bound is a port, so symbolic |
-| **comes from input, nothing bounds it** | **0** | |
+If this is reopened, the number to beat is **4 checks, in 1 of 42 programs, all
+of which GCC removed anyway.** Anything short of that is a diagnostic, not an
+optimisation — and a diagnostic has a cheaper home.
 
-**That last row is the one that matters, and it is empty.** It was not. It held
-nine distinct sites — the same seven in the TLS stack, counted once per program
-that includes it, plus two in the exam — and every one of them said *this wants
-a run-time guard* on every build for weeks.
+**There is no cheaper home, and that is the honest end of it.** A bounded
+model checker over the generated C was run for a while and found two things the
+analysis had accepted in silence -- a guard that overflowed a signed long, and
+a `count + length <= limit` that wrapped unsigned. It is gone too. What
+remains against faults of that kind is the black-box suite, which tests what a
+program does rather than what it might do.
 
-Reading them found `crypto.server_hello` walking off the end of a record. It
-took `(rec, pub)` and no length, so the `ensure` that bounds the record to 512
-bytes never entered it, while every offset inside was built from bytes the peer
-sent. A server declaring a large extensions block walked the index tens of
-kilobytes past the buffer and handed back 32 bytes from wherever it landed as
-the peer's public key, before anything was authenticated. The flight loop had
-two unsigned underflows besides. Seven sites are now guarded; the other two were
-already safe, and what was wrong there was the message, which claimed nothing
-bounded an index that had `leave narrow when j >= n` written above it.
+What the analysis was genuinely good for was **finding bugs while it was being
+written**, and those are fixed and gated on behaviour, not on the analysis:
+`json.text` answering an offset outside its own document, `text.search`
+matching a needle assembled from bytes outside its region, `starts` and `ends`
+reading a needle before checking the view was long enough, and three buffers
+sized for the value someone expected rather than what `format` can write. Each
+has a black-box test that holds without a verifier.
 
-The lesson is not about the analysis, which was right, and printed the line, and
-was ignored. `todo.md` carries a proposal to make that one message fail the
-build.
-
-## What proving the rest would buy
-
-Nothing at run time, and this is worth being blunt about. Every bounds check in
-the corpus is already eliminated — GCC proves it redundant and removes the check
-and its error block together, matching C that never had one, which
-[Performance](Performance) measures. `.at` is used in five test programs and
-nowhere else: the examples, the TLS stack and the exam all index raw, so there
-are no checks left to remove.
-
-What it buys is the **list**: 49 accesses out of 3056. Not a faster binary — a
-list short enough to read, which is the only reason the nine above were ever
-found.
-
-The number to read is 49, not 98.4%. The percentage counts accesses after
-splicing, so a template used ten times contributes ten; and the corpus and the
-tool share an author.
-
-## What is beyond GCC
-
-One thing, and it is a category rather than a trick: **a fact that is true of
-the program but is nowhere in the program's text.** GCC works from the
-translation unit. Anything derivable from it, GCC derives — including every
-bound this analysis proves, since those are built from buffer sizes, branch
-conditions and syscall contracts, all of which reach the emitted C as literals,
-branches and assumptions.
-
-So the analysis makes no binary faster, and nothing here should be read as
-claiming otherwise. Its product is the **list** — a refusal where a mistake is
-provable, a line where it is not. The one fact worth stating is the kernel's
-half of the syscall contract, which no compiler can derive because it is not
-code; [Performance](Performance) measures what that is worth, along with the
-separate matter of giving GCC a better SHAPE for something it already knows.
-
-Everything else mereo reports and GCC does not is a missed diagnostic rather
-than an impossibility. GCC has value-range propagation and object sizes; it
-stays silent on a loop to 100 over a 64-byte backing even at `-Wall -Wextra
--Warray-bounds=2 -Wstringop-overflow=4 -fanalyzer`. The real asymmetry is that
-an optimiser has two outcomes — quietly succeed or quietly fail — and no way to
-report *I could not prove this one*. A compiler can refuse.
+---
 
 ## Where each language stands
 
@@ -231,48 +266,49 @@ report *I could not prove this one*. A compiler can refuse.
 | Leak | — | RAII | permitted | prevented | **prevented** (derived) |
 | Dangling stack pointer | — | — | prevented | prevented | **absent** (no frames) |
 | Bounds, constant | — | — | prevented | proved | **refused** |
-| Bounds, run-time | — | — | checked | **proved** | **unchecked** |
-| Uninitialised read | — | partial | prevented | **proved** | **unchecked** |
-| Integer overflow | UB | UB | checked/wrapping | **proved** | **UB** |
+| Bounds, run-time | — | — | checked | proved | **unchecked** |
+| Uninitialised read | — | partial | prevented | proved | **unchecked** |
+| Integer overflow | UB | UB | checked/wrapping | proved | **wraps** |
 | Data race | — | — | prevented | partial | **absent** (no threads) |
 | Type confusion via cast | — | — | prevented | prevented | **fit refused** |
 | Unhandled failure | — | warned | `Result` | prevented | **refused** |
 
-Read the mereo column as two blocks. *Absent* is free and permanent — it cost
-expressiveness, not analysis. *Unchecked* is work not done, and no amount of the
-first substitutes for it.
+Read the mereo column as two blocks. *Absent* and *refused* are free and
+permanent — they cost expressiveness, not analysis. *Unchecked* is a decision
+now rather than a gap, and this page is the reasoning behind it.
 
 **SPARK** is ahead and is the nearest relative. GNATprove discharges every
 run-time check as a proof obligation and reports each it cannot; nothing stays
 unproved silently. mereo's `ensure` resembles a SPARK contract and is not one —
-it is a run-time comparison the optimiser may fold, not an obligation discharged
-before running. SPARK's ranges are also *declared*, which hands its prover the
-fact; mereo infers everything from loop shape and syscall contracts.
+it is a run-time comparison the optimiser may fold, not an obligation
+discharged before running. SPARK's ranges are also *declared*, which hands its
+prover the fact.
 
-**Stroustrup's argument**, that C++ can reach safety through profiles and static
-analysis rather than a borrow checker, gets a data point here that is not the
-one it looks like. Analysis is easy in mereo because the language was restricted
-first — whole-program, no heap, no recursion, no separate compilation. The
-analysis is downstream of the restriction, and mereo's restrictions are far
-heavier than the ones the argument resists. Rust asks for aliasing with
-mutation; mereo asks for the heap, functions, recursion, threads, generics and
-data structures. Per theorem proved, the borrow checker is the better bargain.
+**Rust** checks bounds at run time and lets LLVM remove the provable ones,
+silently. Measured here on the same shapes, three of six checks survive
+optimisation — including both relational cases. Release Rust wraps on overflow,
+exactly as mereo does.
 
-This is also why a compile-time gate is rare rather than novel. SPARK, Astrée
-and Frama-C all do it, and GCC and LLVM run a version of it on mereo's own
-output. What blocks it elsewhere is separate compilation, the false-positive
-rate in a language with aliasing and dynamic dispatch, the annotation burden,
-and the economics: checking at run time costs nothing once the optimiser deletes
-the provable ones. mereo evades the first three because it paid for them
-already, for other reasons.
+**Stroustrup's argument**, that C++ can reach safety through profiles and
+static analysis rather than a borrow checker, gets a data point here that is
+not the one it looks like. Analysis was easy in mereo because the language was
+restricted first — and it still lost to the optimiser it was meant to inform.
+Per theorem proved, the borrow checker remains the better bargain.
+
+---
 
 ## What none of this is
 
 It is not a claim to be safer than Rust or SPARK. On the faults each proves,
 both are ahead, and SPARK is ahead of everything here.
 
-The claim is narrower: a language can reach much of memory safety by
-subtraction rather than proof, and subtraction is cheap and impossible to get
-wrong because there is no analysis to be wrong. It cannot reach the rest. For
-the rest the bound has to be written down or deduced — and the measure of the
-deducing is a skilled C programmer, not a prover.
+The claim is narrower, and one half of it did not survive contact:
+
+**A language can reach much of memory safety by subtraction rather than
+proof.** That holds. No heap, no frames, no threads — four rows of the table,
+free and permanent.
+
+**And a verifier inside the transpiler can reach the rest.** That does not
+hold. It was built, it reached 98.4%, and it changed nothing a modern optimiser
+was not already doing. The one fact worth telling GCC is the one that is not in
+the program's text, and that is a contract clause, not an analysis.
